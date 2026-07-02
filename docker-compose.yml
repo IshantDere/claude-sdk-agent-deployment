@@ -36,7 +36,7 @@ services:
       DATABASE_URL: ${LITELLM_DATABASE_URL:-postgresql://agent:agent_password@postgres:5432/agentdb?schema=litellm}
       LITELLM_MIGRATION_DIR: ${LITELLM_MIGRATION_DIR:-/tmp/litellm_migrations}
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-litellm-master-key}
-      LITELLM_LOG: ${LITELLM_LOG:-INFO}
+      LITELLM_LOG: ${LITELLM_LOG:-DEBUG}
       STORE_MODEL_IN_DB: ${STORE_MODEL_IN_DB:-True}
       UI_USERNAME: ${LITELLM_UI_USERNAME:-admin}
       UI_PASSWORD: ${LITELLM_UI_PASSWORD:-change-me}
@@ -45,6 +45,7 @@ services:
       - "${LITELLM_PORT:-4000}:4000"
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
+      - ./litellm/custom_callbacks.py:/app/custom_callbacks.py:ro
       - litellm-migrations:/tmp/litellm_migrations
     depends_on:
       postgres:

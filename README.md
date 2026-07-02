@@ -27,6 +27,26 @@ Or start the stack and ask the agent to create `hello.py`:
 bash run.sh
 ```
 
+`run.sh` reuses already-running compose services so repeated agent runs do not recreate the containers. To force a rebuild/recreate after changing Docker dependencies or service config, run:
+
+```bash
+AGENT_REBUILD=1 bash run.sh
+```
+
+By default, `run.sh` starts the agent run in the background and returns once the service accepts it. To block until the run completes, use:
+
+```bash
+AGENT_WAIT=1 bash run.sh
+```
+
+Blocking requests are capped by `AGENT_HTTP_TIMEOUT`, which defaults to `180` seconds.
+
+For quick script runs, `run.sh` sends `maxTurns: 4` by default to avoid burning through model quota. Override it with:
+
+```bash
+AGENT_RUN_MAX_TURNS=10 bash run.sh
+```
+
 ## Use
 
 ```bash
@@ -39,11 +59,27 @@ curl -s http://localhost:3000/agent/run \
   -d '{"prompt":"What files are in this directory?","allowedTools":["Bash","Glob"]}'
 ```
 
+Configured tools:
+
+```bash
+curl -s http://localhost:3000/agent/tools
+```
+
 Recent runs:
 
 ```bash
 curl -s http://localhost:3000/agent/runs
 ```
+
+The `/agent/run` response and `/agent/runs` history include `tools`, `allowedTools`, and `toolUses`, so you can see both the tools made available to the agent and the tools it actually called during a run. The agent container also logs the configured tool list at run start and each observed tool call as it happens.
+
+LiteLLM stores proxied request/response payloads in its spend logs with `store_prompts_in_spend_logs: true`, which enables the request/response details panel in the LiteLLM Logs UI. LiteLLM also loads `litellm/custom_callbacks.py`, which logs request-level `tools` and `tool_choice` from proxied model calls when those fields are present:
+
+```bash
+docker compose logs -f litellm
+```
+
+The Claude Agent SDK executes built-in tools such as `Read`, `Write`, `Edit`, and `Bash` in the agent process, so those actual executions are visible from the agent service logs/history rather than the LiteLLM UI.
 
 ## Environment-driven settings
 
@@ -54,6 +90,7 @@ Most runtime behavior is controlled from `.env`:
 - `LITELLM_MASTER_KEY` is only passed to the LiteLLM service for admin authorization.
 - `AGENT_PERMISSION_MODE` controls SDK permissions. It defaults to `acceptEdits`, matching the Agent SDK quickstart.
 - `AGENT_MAX_TURNS` limits how long a single agent run can continue. It defaults to `10`.
+- `AGENT_STALE_RUN_SECONDS` marks old `running` rows as failed on startup or before creating a new run. It defaults to `900`.
 - `AGENT_TOOLS` controls the built-in Agent SDK tools that are available to the model. If omitted, it defaults to `AGENT_ALLOWED_TOOLS`.
 - `AGENT_ALLOWED_TOOLS` controls which available tools are auto-approved without a permission prompt.
 - `AGENT_WORKDIR` controls the mounted workspace directory the agent can inspect.
@@ -61,6 +98,8 @@ Most runtime behavior is controlled from `.env`:
 - `DATABASE_URL` is used by the agent service.
 - `LITELLM_DATABASE_URL` is passed to LiteLLM as `DATABASE_URL`; it uses `?schema=litellm` so LiteLLM Prisma migrations do not collide with the agent tables.
 - `LITELLM_MIGRATION_DIR` points LiteLLM at a writable migration directory inside the container.
+- `LITELLM_LOG` defaults to `DEBUG` for local development so LiteLLM logs show more detail about proxied model requests.
+- `store_prompts_in_spend_logs` is enabled in `litellm/config.yaml` so LiteLLM's Logs UI can show request/response details for new requests.
 - `litellm/config.yaml` maps `LITELLM_MODEL` directly to the same upstream model.
 
 ## LiteLLM Migration Note

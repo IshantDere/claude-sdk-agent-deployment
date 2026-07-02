@@ -9,6 +9,7 @@ COPY requirements.txt .
 
 # Copy the configuration file into the container at /app
 COPY config.yaml .
+COPY custom_callbacks.py .
 
 # Make sure your docker/entrypoint.sh is executable
 RUN chmod +x ./docker/entrypoint.sh

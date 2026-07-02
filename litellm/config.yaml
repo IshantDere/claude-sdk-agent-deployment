@@ -8,7 +8,10 @@ general_settings:
   database_url: os.environ/DATABASE_URL
   ui_username: os.environ/UI_USERNAME
   ui_password: os.environ/UI_PASSWORD
+  store_prompts_in_spend_logs: true
 
 litellm_settings:
+  callbacks: custom_callbacks.tool_visibility_logger
   drop_params: true
   return_response_headers: true
+  turn_on_message_logging: true

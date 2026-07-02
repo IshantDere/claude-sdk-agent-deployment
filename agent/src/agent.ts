@@ -13,6 +13,7 @@ const defaultCwd = process.env.AGENT_WORKDIR ?? process.cwd();
 const permissionModeSchema = z.enum(["default", "acceptEdits", "bypassPermissions", "plan", "delegate", "dontAsk"]);
 const defaultPermissionMode = permissionModeSchema.parse(process.env.AGENT_PERMISSION_MODE ?? "acceptEdits");
 const defaultMaxTurns = z.coerce.number().int().positive().parse(process.env.AGENT_MAX_TURNS ?? 10);
+const staleRunSeconds = z.coerce.number().int().positive().parse(process.env.AGENT_STALE_RUN_SECONDS ?? 900);
 const defaultTools = (process.env.AGENT_TOOLS ?? process.env.AGENT_ALLOWED_TOOLS ?? "Read,Write,Edit,Bash,Glob,Grep")
   .split(",")
   .map((tool) => tool.trim())
@@ -33,6 +34,7 @@ const runRequestSchema = z.object({
   maxTurns: z.number().int().positive().optional(),
   tools: z.array(z.string().min(1)).optional(),
   allowedTools: z.array(z.string().min(1)).optional(),
+  wait: z.boolean().optional(),
 });
 
 type AgentEvent = {
@@ -43,6 +45,31 @@ type AgentEvent = {
 type ToolUse = {
   name: string;
   input?: unknown;
+};
+
+type AgentRunRow = {
+  id: string;
+  prompt: string;
+  model: string;
+  status: string;
+  result: string | null;
+  error: string | null;
+  tools: string[] | null;
+  allowed_tools: string[] | null;
+  tool_uses: ToolUse[] | null;
+  created_at: string;
+  finished_at: string | null;
+};
+
+type RunInput = z.infer<typeof runRequestSchema>;
+
+type AgentRunSettings = {
+  model: string;
+  tools: string[];
+  allowedTools: string[];
+  permissionMode: PermissionMode;
+  maxTurns: number;
+  cwd: string;
 };
 
 async function initializeDatabase() {
@@ -59,6 +86,22 @@ async function initializeDatabase() {
       finished_at TIMESTAMPTZ
     )
   `);
+
+  await pool.query("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS tools JSONB NOT NULL DEFAULT '[]'::jsonb");
+  await pool.query("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS allowed_tools JSONB NOT NULL DEFAULT '[]'::jsonb");
+  await pool.query("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS tool_uses JSONB NOT NULL DEFAULT '[]'::jsonb");
+}
+
+async function markStaleRuns() {
+  await pool.query(
+    `
+      UPDATE agent_runs
+      SET status = $1, error = $2, finished_at = now()
+      WHERE status = $3
+        AND created_at < now() - ($4::text || ' seconds')::interval
+    `,
+    ["failed", `Agent run did not finish within ${staleRunSeconds} seconds`, "running", staleRunSeconds],
+  );
 }
 
 function messageType(message: unknown) {
@@ -88,22 +131,40 @@ function extractToolUses(message: unknown): ToolUse[] {
   });
 }
 
-async function runAgent(input: z.infer<typeof runRequestSchema>) {
-  const model = defaultModel;
-  const tools = input.tools ?? defaultTools;
-  const allowedTools = input.allowedTools ?? defaultAllowedTools;
-  const permissionMode: PermissionMode = input.permissionMode ?? defaultPermissionMode;
-  const maxTurns = input.maxTurns ?? defaultMaxTurns;
-  const cwd = input.cwd ?? defaultCwd;
+function resolveRunSettings(input: RunInput): AgentRunSettings {
+  return {
+    model: defaultModel,
+    tools: input.tools ?? defaultTools,
+    allowedTools: input.allowedTools ?? defaultAllowedTools,
+    permissionMode: input.permissionMode ?? defaultPermissionMode,
+    maxTurns: input.maxTurns ?? defaultMaxTurns,
+    cwd: input.cwd ?? defaultCwd,
+  };
+}
+
+async function createAgentRun(input: RunInput, settings: AgentRunSettings) {
+  await markStaleRuns();
+
+  const run = await pool.query<{ id: string }>(
+    "INSERT INTO agent_runs (prompt, model, status, tools, allowed_tools, tool_uses) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+    [
+      input.prompt,
+      settings.model,
+      "running",
+      JSON.stringify(settings.tools),
+      JSON.stringify(settings.allowedTools),
+      JSON.stringify([]),
+    ],
+  );
+
+  return run.rows[0].id;
+}
+
+async function executeAgentRun(runId: string, input: RunInput, settings: AgentRunSettings) {
+  const { model, tools, allowedTools, permissionMode, maxTurns, cwd } = settings;
   const events: AgentEvent[] = [];
   const toolUses: ToolUse[] = [];
   let result = "";
-
-  const run = await pool.query<{ id: string }>(
-    "INSERT INTO agent_runs (prompt, model, status) VALUES ($1, $2, $3) RETURNING id",
-    [input.prompt, model, "running"],
-  );
-  const runId = run.rows[0].id;
 
   try {
     console.log("Starting agent run", {
@@ -115,6 +176,8 @@ async function runAgent(input: z.infer<typeof runRequestSchema>) {
       tools,
       allowedTools,
     });
+    console.log(`Available tools for run ${runId}: ${tools.join(", ") || "(none)"}`);
+    console.log(`Auto-approved tools for run ${runId}: ${allowedTools.join(", ") || "(none)"}`);
 
     for await (const message of query({
       prompt: input.prompt,
@@ -137,8 +200,13 @@ async function runAgent(input: z.infer<typeof runRequestSchema>) {
     })) {
       const messageToolUses = extractToolUses(message);
       for (const toolUse of messageToolUses) {
-        console.log(`Tool: ${toolUse.name}`, toolUse.input ?? "");
+        console.log(`Tool call for run ${runId}: ${toolUse.name}`, toolUse.input ?? "");
         toolUses.push(toolUse);
+
+        await pool.query("UPDATE agent_runs SET tool_uses = $1 WHERE id = $2", [
+          JSON.stringify(toolUses),
+          runId,
+        ]);
       }
 
       events.push({
@@ -152,25 +220,49 @@ async function runAgent(input: z.infer<typeof runRequestSchema>) {
     }
 
     await pool.query(
-      "UPDATE agent_runs SET status = $1, result = $2, events = $3, finished_at = now() WHERE id = $4",
-      ["completed", result, JSON.stringify(events), runId],
+      "UPDATE agent_runs SET status = $1, result = $2, events = $3, tool_uses = $4, finished_at = now() WHERE id = $5",
+      ["completed", result, JSON.stringify(events), JSON.stringify(toolUses), runId],
     );
 
-    return { id: runId, status: "completed", result, toolUses, events };
+    return { id: runId, status: "completed", result, tools, allowedTools, toolUses, events };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
 
     await pool.query(
-      "UPDATE agent_runs SET status = $1, events = $2, error = $3, finished_at = now() WHERE id = $4",
-      ["failed", JSON.stringify(events), message, runId],
+      "UPDATE agent_runs SET status = $1, events = $2, tool_uses = $3, error = $4, finished_at = now() WHERE id = $5",
+      ["failed", JSON.stringify(events), JSON.stringify(toolUses), message, runId],
     );
 
     throw error;
   }
 }
 
+async function runAgent(input: RunInput) {
+  const settings = resolveRunSettings(input);
+  const runId = await createAgentRun(input, settings);
+
+  return executeAgentRun(runId, input, settings);
+}
+
+async function startAgent(input: RunInput) {
+  const settings = resolveRunSettings(input);
+  const runId = await createAgentRun(input, settings);
+
+  void executeAgentRun(runId, input, settings).catch((error) => {
+    console.error(`Background agent run ${runId} failed`, error);
+  });
+
+  return {
+    id: runId,
+    status: "running",
+    tools: settings.tools,
+    allowedTools: settings.allowedTools,
+  };
+}
+
 async function main() {
   await initializeDatabase();
+  await markStaleRuns();
 
   const app = express();
   app.use(express.json({ limit: "1mb" }));
@@ -183,21 +275,50 @@ async function main() {
   app.post("/agent/run", async (request, response, next) => {
     try {
       const input = runRequestSchema.parse(request.body);
+      if (input.wait === false) {
+        response.status(202).json(await startAgent(input));
+        return;
+      }
+
       response.json(await runAgent(input));
     } catch (error) {
       next(error);
     }
   });
 
+  app.get("/agent/tools", async (_request, response) => {
+    response.json({
+      tools: defaultTools,
+      allowedTools: defaultAllowedTools,
+      permissionMode: defaultPermissionMode,
+      maxTurns: defaultMaxTurns,
+      cwd: defaultCwd,
+    });
+  });
+
   app.get("/agent/runs", async (_request, response) => {
-    const runs = await pool.query(`
-      SELECT id, prompt, model, status, result, error, created_at, finished_at
+    const runs = await pool.query<AgentRunRow>(`
+      SELECT id, prompt, model, status, result, error, tools, allowed_tools, tool_uses, created_at, finished_at
       FROM agent_runs
       ORDER BY created_at DESC
       LIMIT 50
     `);
 
-    response.json({ runs: runs.rows });
+    response.json({
+      runs: runs.rows.map((run) => ({
+        id: run.id,
+        prompt: run.prompt,
+        model: run.model,
+        status: run.status,
+        result: run.result,
+        error: run.error,
+        tools: run.tools ?? [],
+        allowedTools: run.allowed_tools ?? [],
+        toolUses: run.tool_uses ?? [],
+        created_at: run.created_at,
+        finished_at: run.finished_at,
+      })),
+    });
   });
 
   app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
