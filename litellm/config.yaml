@@ -1,0 +1,14 @@
+model_list:
+  - model_name: os.environ/LITELLM_MODEL
+    litellm_params:
+      model: os.environ/LITELLM_MODEL
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  ui_username: os.environ/UI_USERNAME
+  ui_password: os.environ/UI_PASSWORD
+
+litellm_settings:
+  drop_params: true
+  return_response_headers: true

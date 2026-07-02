@@ -1,0 +1,71 @@
+services:
+  agent:
+    build:
+      context: ./agent
+    environment:
+      NODE_ENV: production
+      PORT: ${AGENT_PORT:-3000}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://agent:agent_password@postgres:5432/agentdb}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-http://litellm:4000}
+      ANTHROPIC_API_KEY: ${LITELLM_VIRTUAL_KEY:-sk-litellm-virtual-key}
+      LITELLM_MODEL: ${LITELLM_MODEL}
+      ANTHROPIC_MODEL: ${LITELLM_MODEL}
+      ANTHROPIC_DEFAULT_SONNET_MODEL: ${LITELLM_MODEL}
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: ${LITELLM_MODEL}
+      ANTHROPIC_DEFAULT_OPUS_MODEL: ${LITELLM_MODEL}
+      ANTHROPIC_SMALL_FAST_MODEL: ${LITELLM_MODEL}
+      AGENT_PERMISSION_MODE: ${AGENT_PERMISSION_MODE:-acceptEdits}
+      AGENT_MAX_TURNS: ${AGENT_MAX_TURNS:-10}
+      AGENT_TOOLS: ${AGENT_TOOLS:-Read,Write,Edit,Bash,Glob,Grep}
+      AGENT_ALLOWED_TOOLS: ${AGENT_ALLOWED_TOOLS:-Read,Write,Edit,Bash,Glob,Grep}
+      AGENT_WORKDIR: ${AGENT_WORKDIR:-/workspace}
+    ports:
+      - "${AGENT_PORT:-3000}:3000"
+    volumes:
+      - .:/workspace
+    depends_on:
+      postgres:
+        condition: service_healthy
+      litellm:
+        condition: service_started
+
+  litellm:
+    build:
+      context: ./litellm
+    environment:
+      DATABASE_URL: ${LITELLM_DATABASE_URL:-postgresql://agent:agent_password@postgres:5432/agentdb?schema=litellm}
+      LITELLM_MIGRATION_DIR: ${LITELLM_MIGRATION_DIR:-/tmp/litellm_migrations}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-litellm-master-key}
+      LITELLM_LOG: ${LITELLM_LOG:-INFO}
+      STORE_MODEL_IN_DB: ${STORE_MODEL_IN_DB:-True}
+      UI_USERNAME: ${LITELLM_UI_USERNAME:-admin}
+      UI_PASSWORD: ${LITELLM_UI_PASSWORD:-change-me}
+      LITELLM_MODEL: ${LITELLM_MODEL}
+    ports:
+      - "${LITELLM_PORT:-4000}:4000"
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+      - litellm-migrations:/tmp/litellm_migrations
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agentdb}
+      POSTGRES_USER: ${POSTGRES_USER:-agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agent_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres-data:
+  litellm-migrations:
