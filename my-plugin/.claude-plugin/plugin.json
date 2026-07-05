@@ -1,0 +1,5 @@
+{
+  "name": "my-plugin",
+  "version": "0.1.0",
+  "description": "Local test plugin for loading the Claude Code docs MCP server."
+}
