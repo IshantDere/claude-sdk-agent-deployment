@@ -47,6 +47,12 @@ For quick script runs, `run.sh` sends `maxTurns: 4` by default to avoid burning 
 AGENT_RUN_MAX_TURNS=10 bash run.sh
 ```
 
+`run.sh` caps printed response output with `AGENT_RUN_OUTPUT_MAX_CHARS`, defaulting to `20000` characters. Set it to `0` to print the full response:
+
+```bash
+AGENT_RUN_OUTPUT_MAX_CHARS=0 bash run.sh
+```
+
 ## Use
 
 ```bash
@@ -71,7 +77,7 @@ Recent runs:
 curl -s http://localhost:3000/agent/runs
 ```
 
-The `/agent/run` response and `/agent/runs` history include `tools`, `allowedTools`, and `toolUses`, so you can see both the tools made available to the agent and the tools it actually called during a run. The agent container also logs the configured tool list at run start and each observed tool call as it happens.
+The `/agent/run` response and `/agent/runs` history include `tools`, `allowedTools`, `plugins`, and `toolUses`, so you can see the tools made available to the agent, the SDK-loaded plugins reported by the initialization message, and the tools it actually called during a run. The agent container also logs the configured tool list, plugin paths, loaded plugins, and each observed tool call as they happen.
 
 LiteLLM stores proxied request/response payloads in its spend logs with `store_prompts_in_spend_logs: true`, which enables the request/response details panel in the LiteLLM Logs UI. LiteLLM also loads `litellm/custom_callbacks.py`, which logs request-level `tools` and `tool_choice` from proxied model calls when those fields are present:
 
@@ -90,14 +96,17 @@ Most runtime behavior is controlled from `.env`:
 - `LITELLM_MASTER_KEY` is only passed to the LiteLLM service for admin authorization.
 - `AGENT_PERMISSION_MODE` controls SDK permissions. It defaults to `acceptEdits`, matching the Agent SDK quickstart.
 - `AGENT_MAX_TURNS` limits how long a single agent run can continue. It defaults to `10`.
+- `AGENT_MAX_THINKING_TOKENS` optionally limits the SDK model's thinking/reasoning token budget. Leave it empty to use the SDK default, or set a positive integer.
 - `AGENT_STALE_RUN_SECONDS` marks old `running` rows as failed on startup or before creating a new run. It defaults to `900`.
 - `AGENT_TOOLS` controls the Agent SDK tools that are available to the model. Include `Skill` when Skills are enabled and an explicit tools list is configured.
 - `AGENT_ALLOWED_TOOLS` controls which available tools are auto-approved without a permission prompt.
+- Plugin MCP tools are namespaced by plugin and server name. For example, a `claude-code-docs` MCP server inside `my-plugin` appears as `mcp__plugin_my-plugin_claude-code-docs__*`, not `mcp__claude-code-docs__*`.
 - `AGENT_WORKDIR` controls the directory where the agent runs and creates files. In Docker, host paths under `AGENT_HOST_WORKSPACE` are mapped to `AGENT_CONTAINER_WORKSPACE`, so `/home/ishant-dere/projects/sdk-agent-skill/claude-sdk-agent-deployment/tests` resolves to `/workspace/tests`.
 - `AGENT_HOST_WORKSPACE` is the host path for the repository mounted into the agent container.
 - `AGENT_CONTAINER_WORKSPACE` is the matching container path for that repository mount. It defaults to `/workspace`.
 - `AGENT_SKILLS` controls enabled SDK Skills. Use `all` or a comma-separated list of skill names.
 - `AGENT_SETTING_SOURCES` controls SDK setting sources used for filesystem Skill discovery. Keep `user,project` to load personal and project Skills.
+- `AGENT_PLUGINS` controls SDK Plugins. Use a comma-separated list of local plugin root paths, for example `./plugins/demo-plugin` or `/path/to/plugin`. Paths under `AGENT_HOST_WORKSPACE` are mapped into `AGENT_CONTAINER_WORKSPACE` before being passed to the SDK. Per-run requests can also pass `"plugins":["./plugins/demo-plugin"]`.
 - Project Skills live under `.claude/skills/<skill-name>/SKILL.md`. This repo includes `.claude/skills/test-file-writer/SKILL.md` for quick Skill tool testing.
 - `ANTHROPIC_BASE_URL` points the Agent SDK at LiteLLM.
 - `DATABASE_URL` is used by the agent service.
