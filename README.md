@@ -91,9 +91,14 @@ Most runtime behavior is controlled from `.env`:
 - `AGENT_PERMISSION_MODE` controls SDK permissions. It defaults to `acceptEdits`, matching the Agent SDK quickstart.
 - `AGENT_MAX_TURNS` limits how long a single agent run can continue. It defaults to `10`.
 - `AGENT_STALE_RUN_SECONDS` marks old `running` rows as failed on startup or before creating a new run. It defaults to `900`.
-- `AGENT_TOOLS` controls the built-in Agent SDK tools that are available to the model. If omitted, it defaults to `AGENT_ALLOWED_TOOLS`.
+- `AGENT_TOOLS` controls the Agent SDK tools that are available to the model. Include `Skill` when Skills are enabled and an explicit tools list is configured.
 - `AGENT_ALLOWED_TOOLS` controls which available tools are auto-approved without a permission prompt.
-- `AGENT_WORKDIR` controls the mounted workspace directory the agent can inspect.
+- `AGENT_WORKDIR` controls the directory where the agent runs and creates files. In Docker, host paths under `AGENT_HOST_WORKSPACE` are mapped to `AGENT_CONTAINER_WORKSPACE`, so `/home/ishant-dere/projects/sdk-agent-skill/claude-sdk-agent-deployment/tests` resolves to `/workspace/tests`.
+- `AGENT_HOST_WORKSPACE` is the host path for the repository mounted into the agent container.
+- `AGENT_CONTAINER_WORKSPACE` is the matching container path for that repository mount. It defaults to `/workspace`.
+- `AGENT_SKILLS` controls enabled SDK Skills. Use `all` or a comma-separated list of skill names.
+- `AGENT_SETTING_SOURCES` controls SDK setting sources used for filesystem Skill discovery. Keep `user,project` to load personal and project Skills.
+- Project Skills live under `.claude/skills/<skill-name>/SKILL.md`. This repo includes `.claude/skills/test-file-writer/SKILL.md` for quick Skill tool testing.
 - `ANTHROPIC_BASE_URL` points the Agent SDK at LiteLLM.
 - `DATABASE_URL` is used by the agent service.
 - `LITELLM_DATABASE_URL` is passed to LiteLLM as `DATABASE_URL`; it uses `?schema=litellm` so LiteLLM Prisma migrations do not collide with the agent tables.

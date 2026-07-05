@@ -1,6 +1,6 @@
 import "dotenv/config";
 
-import { query, type PermissionMode } from "@anthropic-ai/claude-agent-sdk";
+import { query, type Options, type PermissionMode, type SettingSource } from "@anthropic-ai/claude-agent-sdk";
 import express from "express";
 import pg from "pg";
 import { z } from "zod";
@@ -9,7 +9,9 @@ const { Pool } = pg;
 
 const port = Number(process.env.PORT ?? 3000);
 const defaultModel = z.string().min(1).parse(process.env.LITELLM_MODEL);
-const defaultCwd = process.env.AGENT_WORKDIR ?? process.cwd();
+const hostWorkspace = process.env.AGENT_HOST_WORKSPACE;
+const containerWorkspace = process.env.AGENT_CONTAINER_WORKSPACE ?? "/workspace";
+const defaultCwd = resolveWorkspacePath(process.env.AGENT_WORKDIR ?? process.cwd());
 const permissionModeSchema = z.enum(["default", "acceptEdits", "bypassPermissions", "plan", "delegate", "dontAsk"]);
 const defaultPermissionMode = permissionModeSchema.parse(process.env.AGENT_PERMISSION_MODE ?? "acceptEdits");
 const defaultMaxTurns = z.coerce.number().int().positive().parse(process.env.AGENT_MAX_TURNS ?? 10);
@@ -22,6 +24,8 @@ const defaultAllowedTools = (process.env.AGENT_ALLOWED_TOOLS ?? "Read,Write,Edit
   .split(",")
   .map((tool) => tool.trim())
   .filter(Boolean);
+const defaultSkills = parseSkills(process.env.AGENT_SKILLS ?? "all");
+const defaultSettingSources = parseSettingSources(process.env.AGENT_SETTING_SOURCES ?? "user,project");
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -71,6 +75,47 @@ type AgentRunSettings = {
   maxTurns: number;
   cwd: string;
 };
+
+type AgentOptionsWithSkills = Options & {
+  skills?: "all" | string[];
+};
+
+function resolveWorkspacePath(path: string) {
+  if (!hostWorkspace || !path.startsWith(hostWorkspace)) {
+    return path;
+  }
+
+  const relativePath = path.slice(hostWorkspace.length).replace(/^\/+/, "");
+  return relativePath ? `${containerWorkspace}/${relativePath}` : containerWorkspace;
+}
+
+function parseSkills(value: string): "all" | string[] {
+  const trimmedValue = value.trim();
+  if (trimmedValue === "all") {
+    return "all";
+  }
+
+  return trimmedValue
+    .split(",")
+    .map((skill) => skill.trim())
+    .filter(Boolean);
+}
+
+function parseSettingSources(value: string): SettingSource[] {
+  const allowedSources = new Set<SettingSource>(["user", "project", "local"]);
+
+  return value
+    .split(",")
+    .map((source) => source.trim())
+    .filter(Boolean)
+    .map((source) => {
+      if (!allowedSources.has(source as SettingSource)) {
+        throw new Error(`Invalid AGENT_SETTING_SOURCES value: ${source}`);
+      }
+
+      return source as SettingSource;
+    });
+}
 
 async function initializeDatabase() {
   await pool.query(`
@@ -138,7 +183,7 @@ function resolveRunSettings(input: RunInput): AgentRunSettings {
     allowedTools: input.allowedTools ?? defaultAllowedTools,
     permissionMode: input.permissionMode ?? defaultPermissionMode,
     maxTurns: input.maxTurns ?? defaultMaxTurns,
-    cwd: input.cwd ?? defaultCwd,
+    cwd: input.cwd ? resolveWorkspacePath(input.cwd) : defaultCwd,
   };
 }
 
@@ -179,24 +224,28 @@ async function executeAgentRun(runId: string, input: RunInput, settings: AgentRu
     console.log(`Available tools for run ${runId}: ${tools.join(", ") || "(none)"}`);
     console.log(`Auto-approved tools for run ${runId}: ${allowedTools.join(", ") || "(none)"}`);
 
+    const options: AgentOptionsWithSkills = {
+      env: {
+        ...process.env,
+        ANTHROPIC_MODEL: model,
+        ANTHROPIC_DEFAULT_SONNET_MODEL: model,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
+        ANTHROPIC_DEFAULT_OPUS_MODEL: model,
+        ANTHROPIC_SMALL_FAST_MODEL: model,
+      },
+      tools,
+      skills: defaultSkills,
+      settingSources: defaultSettingSources,
+      allowedTools,
+      permissionMode,
+      maxTurns,
+      cwd,
+      model,
+    };
+
     for await (const message of query({
       prompt: input.prompt,
-      options: {
-        env: {
-          ...process.env,
-          ANTHROPIC_MODEL: model,
-          ANTHROPIC_DEFAULT_SONNET_MODEL: model,
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
-          ANTHROPIC_DEFAULT_OPUS_MODEL: model,
-          ANTHROPIC_SMALL_FAST_MODEL: model,
-        },
-        tools,
-        allowedTools,
-        permissionMode,
-        maxTurns,
-        cwd,
-        model,
-      },
+      options,
     })) {
       const messageToolUses = extractToolUses(message);
       for (const toolUse of messageToolUses) {
@@ -290,6 +339,8 @@ async function main() {
     response.json({
       tools: defaultTools,
       allowedTools: defaultAllowedTools,
+      skills: defaultSkills,
+      settingSources: defaultSettingSources,
       permissionMode: defaultPermissionMode,
       maxTurns: defaultMaxTurns,
       cwd: defaultCwd,
@@ -337,6 +388,8 @@ async function main() {
       maxTurns: defaultMaxTurns,
       tools: defaultTools,
       allowedTools: defaultAllowedTools,
+      skills: defaultSkills,
+      settingSources: defaultSettingSources,
     });
   });
 }
